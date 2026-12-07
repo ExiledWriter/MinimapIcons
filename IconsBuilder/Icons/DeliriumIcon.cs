@@ -7,12 +7,21 @@ using ExileCore.PoEMemory.MemoryObjects;
 using ExileCore.Shared;
 using ExileCore.Shared.Enums;
 using ExileCore.Shared.Helpers;
+using ExileCore.Shared.Nodes;
 using GameOffsets.Native;
 
 namespace MinimapIcons.IconsBuilder.Icons;
 
 internal class DeliriumIcon : BaseIcon
 {
+    private ToggleNode _textToggle;
+
+    public override string Text
+    {
+        get => _textToggle?.Value == false ? null : base.Text;
+        protected set => base.Text = value;
+    }
+
     public DeliriumIcon(Entity entity, IconsBuilderSettings settings, Dictionary<string, Vector2i> modIcons) : base(entity)
     {
         Update(entity, settings, modIcons);
@@ -25,6 +34,7 @@ internal class DeliriumIcon : BaseIcon
 
     public void Update(Entity entity, IconsBuilderSettings settings, Dictionary<string, Vector2i> modIcons)
     {
+        _textToggle = null;
         Show = () => Entity.IsAlive;
 
         MainTexture = new HudTexture("Icons.png");
@@ -38,7 +48,10 @@ internal class DeliriumIcon : BaseIcon
             _ => throw new ArgumentException("Delirium icon rarity corrupted.")
         };
 
-        if (_HasIngameIcon && entity.HasComponent<MinimapIcon>() && !entity.GetComponent<MinimapIcon>().Name.Equals("NPC"))
+        if (Rarity == MonsterRarity.Unique)
+            _textToggle = MonsterLabelPolicy.NameToggle(settings, Rarity, entity.Path);
+
+        if (_HasIngameIcon && entity.GetComponent<MinimapIcon>()?.Name is { } iconName && iconName != "NPC")
             return;
 
         if (entity.Path.StartsWith("Metadata/Monsters/LeagueAffliction/DoodadDaemons", StringComparison.Ordinal))
@@ -48,7 +61,8 @@ internal class DeliriumIcon : BaseIcon
             if (entity.Path.StartsWith(pathstring + "BloodBag", StringComparison.Ordinal))
             {
                 MainTexture.UV = SpriteHelper.GetUV(MapIconsIndex.RedFlag);
-                Text = settings.DeliriumText.Value ? "Avoid" : "";
+                _textToggle = settings.DeliriumText;
+                Text = "Avoid";
             }
             else if (entity.Path.StartsWith(pathstring + "EggFodder", StringComparison.Ordinal))
             {
@@ -89,10 +103,8 @@ internal class DeliriumIcon : BaseIcon
         {
             string modName = null;
 
-            if (entity.HasComponent<ObjectMagicProperties>())
+            if (entity.TryGetComponent<ObjectMagicProperties>(out var objectMagicProperties))
             {
-                var objectMagicProperties = entity.GetComponent<ObjectMagicProperties>();
-
                 var mods = objectMagicProperties.Mods;
 
                 if (mods != null)
@@ -113,14 +125,7 @@ internal class DeliriumIcon : BaseIcon
             }
             else
             {
-                (MainTexture.UV, MainTexture.Color) = Rarity switch
-                {
-                    MonsterRarity.White => (SpriteHelper.GetUV(MapIconsIndex.LootFilterLargeRedCircle), Color.White),
-                    MonsterRarity.Magic => (SpriteHelper.GetUV(MapIconsIndex.LootFilterLargeBlueCircle), Color.White),
-                    MonsterRarity.Rare => (SpriteHelper.GetUV(MapIconsIndex.LootFilterLargeYellowCircle), Color.White),
-                    MonsterRarity.Unique => (SpriteHelper.GetUV(MapIconsIndex.LootFilterLargeWhiteHexagon), Color.DarkOrange),
-                    _ => throw new ArgumentOutOfRangeException($"Rarity wrong was is {Rarity}. {entity.GetComponent<ObjectMagicProperties>().DumpObject()}")
-                };
+                MainTexture = new MonsterRarityTexture(settings, Rarity);
             }
         }
     }

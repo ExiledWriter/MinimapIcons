@@ -9,6 +9,8 @@ using ExileCore.Shared.Interfaces;
 using MinimapIcons.IconsBuilder.Icons;
 using System;
 using System.Collections.Generic;
+using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Drawing;
 using System.Linq;
 using Color = SharpDX.Color;
@@ -17,7 +19,7 @@ using Vector2 = System.Numerics.Vector2;
 
 namespace MinimapIcons;
 
-public class MinimapIcons : BaseSettingsPlugin<MapIconsSettings>
+public partial class MinimapIcons : BaseSettingsPlugin<MapIconsSettings>
 {
     private static readonly List<string> Ignored =
     [
@@ -156,7 +158,12 @@ public class MinimapIcons : BaseSettingsPlugin<MapIconsSettings>
         "Metadata/Monsters/LeagueRitual/GenericChargesDaemon"
     ];
 
-    private readonly Dictionary<string, bool> IgnoreCache = new Dictionary<string, bool>();
+    private readonly ConcurrentDictionary<string, bool> IgnoreCache = new(StringComparer.Ordinal);
+    private readonly StablePriorityBuffer<BaseIcon> _iconBuffer = new();
+    private readonly LegionBreakoutFilter _legionBreakoutFilter = new();
+    private int _areaVersion;
+    private double _lastTickMs, _lastRenderMs, _lastListBuildMs;
+    private int _lastDrawn, _lastTerrainHits, _lastTerrainReads;
 
     private IngameUIElements _ingameUi;
     private bool? _largeMap;
@@ -169,45 +176,91 @@ public class MinimapIcons : BaseSettingsPlugin<MapIconsSettings>
 
     public override bool Initialise()
     {
-        IconsBuilder.Initialise();
         Settings.AlwaysShownIngameIcons.Content = Settings.AlwaysShownIngameIcons.Content.DistinctBy(x => x.Value).ToList();
+        Settings.RefreshMatchers();
+        IconsBuilder.Initialise();
         Graphics.InitImage("sprites.png");
         Graphics.InitImage("Icons.png");
         CanUseMultiThreading = true;
         _iconListCache = CreateIconListCache();
-        Settings.IconListRefreshPeriod.OnValueChanged += (_, _) => _iconListCache = CreateIconListCache();
+        Settings.IconListRefreshPeriod.OnValueChanged += RefreshPeriodChanged;
         return true;
     }
 
     public override void AreaChange(AreaInstance area)
     {
+        _areaVersion++;
+        _largeMap = null;
+        IgnoreCache.Clear();
+        _legionBreakoutFilter.Clear();
+        Settings.ClearMatches();
+        _iconListCache = CreateIconListCache();
         IconsBuilder.AreaChange(area);
+    }
+
+    private void RefreshPeriodChanged(object sender, int value) => _iconListCache = CreateIconListCache();
+
+    public override void OnPluginDestroyForHotReload()
+    {
+        SaveMenuSettings();
+        Settings.IconListRefreshPeriod.OnValueChanged -= RefreshPeriodChanged;
+        base.OnPluginDestroyForHotReload();
     }
 
     private TimeCache<List<BaseIcon>> CreateIconListCache()
     {
-        return new TimeCache<List<BaseIcon>>(() =>
-        {
-            IEnumerable<Entity> entitySource = Settings.DrawCachedEntities
-                ? GameController?.EntityListWrapper.Entities
-                : GameController?.EntityListWrapper?.OnlyValidEntities;
-            if (Settings.IconsBuilderSettings.ShowSleepingEntities &&
-                GameController?.SleepingEntityListWrapper?.Entities is { Count: > 0 } sleepingEntities)
-            {
-                entitySource = (entitySource ?? []).Concat(sleepingEntities);
-            }
+        return new TimeCache<List<BaseIcon>>(BuildIconList, Settings.IconListRefreshPeriod);
+    }
 
-            var baseIcons = entitySource?.Select(x => x.GetHudComponent<BaseIcon>())
-                .Where(icon => icon != null)
-                .Where(icon => (!icon.Entity.Path.Contains("Breach/Monsters") && !icon.Entity.Path.Contains("Chests/breach")) || Settings.CacheBreachEntities || icon.Entity.IsValid)
-                .OrderBy(x => x.Priority)
-                .ToList();
-            return baseIcons ?? [];
-        }, Settings.IconListRefreshPeriod);
+    private List<BaseIcon> BuildIconList()
+    {
+        var started = Settings.ShowPerformanceStats ? Stopwatch.GetTimestamp() : 0;
+        // This buffer is owned by Render: no tick/area callback modifies it.
+        _iconBuffer.Clear();
+        AddToIconList(Settings.DrawCachedEntities ? GameController?.EntityListWrapper?.Entities : GameController?.EntityListWrapper?.OnlyValidEntities);
+        if (Settings.IconsBuilderSettings.ShowSleepingEntities && GameController?.SleepingEntityListWrapper?.Entities is { Count: > 0 } sleeping)
+            AddToIconList(sleeping);
+        var result = _iconBuffer.Build();
+        if (started != 0) _lastListBuildMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+        return result;
+    }
+
+    private void AddToIconList(IEnumerable<Entity> entities)
+    {
+        if (entities == null) return;
+        var cacheBreach = Settings.CacheBreachEntities.Value;
+        foreach (var entity in entities)
+        {
+            if (entity?.GetHudComponent<BaseIcon>() is not { } icon) continue;
+            if (!cacheBreach)
+            {
+                var path = icon.Entity.Path;
+                if ((path.Contains("Breach/Monsters", StringComparison.Ordinal) || path.Contains("Chests/breach", StringComparison.Ordinal)) && !icon.Entity.IsValid) continue;
+            }
+            _iconBuffer.Add(icon, (int)icon.Priority);
+        }
+    }
+
+    private bool IsIgnoredPath(string path)
+    {
+        if (path == null) return true;
+        if (IgnoreCache.TryGetValue(path, out var ignored)) return ignored;
+        ignored = false;
+        foreach (var prefix in Ignored)
+            if (path.StartsWith(prefix, StringComparison.Ordinal)) { ignored = true; break; }
+        if (IgnoreCache.Count < 8192) IgnoreCache.TryAdd(path, ignored);
+        return ignored;
     }
 
     public override Job Tick()
     {
+        if (!Settings.Enable || GameController == null || !GameController.InGame || GameController.IsLoading || GameController.IngameState?.IngameUi == null)
+        {
+            _largeMap = null;
+            return null;
+        }
+        var started = Settings.ShowPerformanceStats ? Stopwatch.GetTimestamp() : 0;
+        Settings.RefreshMatchers();
         IconsBuilder.Tick();
         _ingameUi = GameController.Game.IngameState.IngameUi;
 
@@ -230,13 +283,13 @@ public class MinimapIcons : BaseSettingsPlugin<MapIconsSettings>
         {
             _largeMap = null;
         }
-
+        if (started != 0) _lastTickMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
         return null;
     }
 
     public override void Render()
     {
-        if (_largeMap == null || 
+        if (!Settings.Enable || GameController == null || GameController.IsLoading || _ingameUi == null || _iconListCache == null || _largeMap == null ||
             !GameController.InGame ||
             Settings.DrawOnlyOnLargeMap && _largeMap != true) 
             return;
@@ -251,8 +304,22 @@ public class MinimapIcons : BaseSettingsPlugin<MapIconsSettings>
         if (playerRender == null) return;
         var playerPos = playerRender.PosNum.WorldToGrid();
         var playerHeight = -playerRender.UnclampedHeight;
-
-        if (LargeMapWindow == null) return;
+        var started = Settings.ShowPerformanceStats ? Stopwatch.GetTimestamp() : 0;
+        var smallMap = _largeMap == false;
+        var smallMapBounds = smallMap ? _ingameUi.Map.SmallMiniMap.GetClientRectCache : default;
+        var mapCenter = _mapCenter;
+        var mapScale = _mapScale;
+        var data = GameController.IngameState.Data;
+        if (data == null || data.Address == 0) return;
+        var dataAddress = data.Address;
+        var areaVersion = _areaVersion;
+        var drawMonsters = Settings.DrawMonsters.Value;
+        var replacements = Settings.DrawReplacementsForGameIconsWhenOutOfRange.Value;
+        var highlightHidden = Settings.HighlightHiddenMonsters.Value;
+        var textOffset = Settings.ZForText.Value;
+        var drawn = 0;
+        var heightHits = 0;
+        var heightReads = 0;
 
         var baseIcons = _iconListCache.Value;
         if (baseIcons == null) return;
@@ -261,15 +328,25 @@ public class MinimapIcons : BaseSettingsPlugin<MapIconsSettings>
         {
             if (icon?.Entity == null) continue;
 
-            if (!Settings.DrawMonsters && icon.Entity.Type == EntityType.Monster)
+            var entity = icon.Entity;
+            var path = entity.Path;
+            var isLegionChest = LegionChestPolicy.IsChest(entity);
+            if (LegionChestPolicy.ShouldHide(entity, Settings.IconsBuilderSettings.LegionSettings.ShowChestIcons.Value))
+                continue;
+            if (!drawMonsters && entity.Type == EntityType.Monster)
                 continue;
 
-            if (IgnoreCache.GetOrAdd(icon.Entity.Path, () => Ignored.Any(x => icon.Entity.Path.StartsWith(x))))
+            if (IsIgnoredPath(path))
                 continue;
 
-            if (icon.Entity.Path.StartsWith(
+            if (path.StartsWith(
                     "Metadata/Monsters/AtlasExiles/BasiliskInfluenceMonsters/BasiliskBurrowingViper", StringComparison.Ordinal)
-                && icon.Entity.Rarity != MonsterRarity.Unique)
+                && entity.Rarity != MonsterRarity.Unique)
+                continue;
+
+            if (_legionBreakoutFilter.ShouldHide(entity,
+                    Settings.IconsBuilderSettings.LegionSettings.HideBrokenOutMonsters.Value,
+                    Settings.IconsBuilderSettings.LegionSettings.HideInactiveLegionIcons.Value))
                 continue;
 
             if (!icon.Show())
@@ -277,30 +354,42 @@ public class MinimapIcons : BaseSettingsPlugin<MapIconsSettings>
 
             if (icon.HasIngameIcon &&
                 icon is not CustomIcon &&
-                (!Settings.DrawReplacementsForGameIconsWhenOutOfRange || icon.Entity.IsValid) &&
-                !Settings.AlwaysShownIngameIcons.Content.Any(x => global::MinimapIcons.IconsBuilder.IconsBuilder.GetRegex(x.Value).IsMatch(icon.Entity.Path)))
+                !isLegionChest &&
+                (!replacements || entity.IsValid) &&
+                !Settings.MatchesAlwaysShown(path))
                 continue;
 
-            var iconGridPos = icon.GridPosition();
-            var position = _mapCenter +
-                           DeltaInWorldToMinimapDelta(iconGridPos - playerPos,
-                               (playerHeight + GameController.IngameState.Data.GetTerrainHeightAt(iconGridPos)) * PoeMapExtension.WorldToGridConversion);
-
             var iconValueMainTexture = icon.MainTexture;
+            if (iconValueMainTexture == null) continue;
+            iconValueMainTexture.Refresh();
+            var iconGridPos = icon.GridPosition();
+            if (!float.IsFinite(iconGridPos.X) || !float.IsFinite(iconGridPos.Y)) continue;
+            if (icon.TerrainHeight.TryGet(iconGridPos, areaVersion, dataAddress, out var terrainHeight)) heightHits++;
+            else
+            {
+                terrainHeight = data.GetTerrainHeightAt(iconGridPos);
+                if (!float.IsFinite(terrainHeight)) continue;
+                icon.TerrainHeight.Store(iconGridPos, areaVersion, dataAddress, terrainHeight);
+                heightReads++;
+            }
+            var position = mapCenter + MapProjection.Project(iconGridPos - playerPos,
+                (playerHeight + terrainHeight) * PoeMapExtension.WorldToGridConversion, mapScale);
+
             var size = iconValueMainTexture.Size;
             var halfSize = size / 2f;
             icon.DrawRect = new RectangleF(position.X - halfSize, position.Y - halfSize, size, size);
             var drawRect = icon.DrawRect;
-            if (_largeMap == false && !_ingameUi.Map.SmallMiniMap.GetClientRectCache.Contains(drawRect)) 
+            if (smallMap && !smallMapBounds.Contains(drawRect))
                 continue;
 
             Graphics.DrawImage(iconValueMainTexture.FileName, drawRect, iconValueMainTexture.UV, iconValueMainTexture.Color.ToSharpDx());
+            drawn++;
             if (icon.BorderColor is { } borderColor)
             {
                 Graphics.DrawFrame(drawRect, borderColor.ToSharpDx(), 1);
             }
 
-            if (Settings.HighlightHiddenMonsters && icon.Hidden())
+            if (highlightHidden && icon.Hidden())
             {
                 var s = drawRect.Width * 0.1f;
                 drawRect.Inflate(-s, -s);
@@ -312,17 +401,15 @@ public class MinimapIcons : BaseSettingsPlugin<MapIconsSettings>
             }
 
             if (!string.IsNullOrEmpty(icon.Text))
-                Graphics.DrawText(icon.Text, position.Translate(0, Settings.ZForText), icon.TextColor?.ToSharpDx() ?? Color.White, FontAlign.Center);
+                Graphics.DrawText(icon.Text, position.Translate(0, textOffset), icon.TextColor?.ToSharpDx() ?? Color.White, FontAlign.Center);
         }
-    }
-
-    private const float CameraAngle = 38.7f * MathF.PI / 180;
-    private static readonly float CameraAngleCos = MathF.Cos(CameraAngle);
-    private static readonly float CameraAngleSin = MathF.Sin(CameraAngle);
-
-    private Vector2 DeltaInWorldToMinimapDelta(Vector2 delta, float deltaZ)
-    {
-        return _mapScale * Vector2.Multiply(new Vector2(delta.X - delta.Y, deltaZ - (delta.X + delta.Y)), new Vector2(CameraAngleCos, CameraAngleSin));
+        if (started != 0)
+        {
+            _lastRenderMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+            _lastDrawn = drawn;
+            _lastTerrainHits = heightHits;
+            _lastTerrainReads = heightReads;
+        }
     }
 }
 

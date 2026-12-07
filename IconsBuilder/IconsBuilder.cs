@@ -29,24 +29,22 @@ public class IconsBuilder
     private string DefaultIgnoreFile => Path.Combine(_plugin.DirectoryFullName, "config", "ignored_entities.txt");
     private string CustomIgnoreFile => Path.Combine(_plugin.ConfigDirectory, "ignored_entities.txt");
 
-    private List<string> IgnoredEntities { get; set; }
+    private List<string> IgnoredEntities { get; set; } = new();
+    private readonly Dictionary<string, bool> _ignoredPathCache = new(StringComparer.Ordinal);
+    private readonly ConditionalWeakTable<Entity, IconBuildAttempt> _buildAttempts = new();
+    private long _nextErrorLog;
     private Dictionary<string, Vector2i> AlertEntitiesWithIconSize { get; set; } = new Dictionary<string, Vector2i>();
 
-    private static EntityType[] SkippedEntityTypes =>
-    [
-        EntityType.HideoutDecoration, 
-        EntityType.Effect, 
-        EntityType.Light, 
-        EntityType.ServerObject, 
-        EntityType.Daemon,
-        EntityType.Error,
-    ];
+    internal static bool IsSkippedType(EntityType type) => type is
+        EntityType.HideoutDecoration or EntityType.Effect or EntityType.Light or
+        EntityType.ServerObject or EntityType.Daemon or EntityType.Error;
 
     private int RunCounter { get; set; }
     private int IconVersion;
         
     private void ReadAlertFile()
     {
+        AlertEntitiesWithIconSize.Clear();
         var customAlertFilePath = CustomAlertFile;
         var path = File.Exists(customAlertFilePath) ? customAlertFilePath : DefaultAlertFile;
         if (!File.Exists(path))
@@ -58,15 +56,20 @@ public class IconsBuilder
 
         foreach (var readAllLine in readAllLines)
         {
-            if (readAllLine.StartsWith('#')) continue;
+            if (string.IsNullOrWhiteSpace(readAllLine) || readAllLine.TrimStart().StartsWith('#')) continue;
             var entityMetadata = readAllLine.Split(';');
+            if (entityMetadata.Length < 3) { _plugin.LogError($"IconsBuilder: invalid alert line: {readAllLine}"); continue; }
             var iconSize = entityMetadata[2].Trim().Split(',');
-            AlertEntitiesWithIconSize[entityMetadata[0]] = new Vector2i(int.Parse(iconSize[0]), int.Parse(iconSize[1]));
+            if (iconSize.Length < 2 || !int.TryParse(iconSize[0], out var x) || !int.TryParse(iconSize[1], out var y))
+            { _plugin.LogError($"IconsBuilder: invalid icon coordinates: {readAllLine}"); continue; }
+            AlertEntitiesWithIconSize[entityMetadata[0]] = new Vector2i(x, y);
         }
     }
 
     private void ReadIgnoreFile()
     {
+        _ignoredPathCache.Clear();
+        IgnoredEntities.Clear();
         var customIgnoreFilePath = CustomIgnoreFile;
         var path = File.Exists(customIgnoreFilePath) ? customIgnoreFilePath : DefaultIgnoreFile;
         if (!File.Exists(path))
@@ -79,13 +82,14 @@ public class IconsBuilder
 
     public void AreaChange(AreaInstance area)
     {
+        _buildAttempts.Clear();
         ReadAlertFile();
         ReadIgnoreFile();
     }
 
     public bool Initialise()
     {
-        Settings.ResetIcons.OnPressed = () => { IconVersion++; };
+        Settings.ResetIcons.OnPressed = () => { IconVersion++; _buildAttempts.Clear(); };
         ReadAlertFile();           
         ReadIgnoreFile();
         return true;
@@ -94,47 +98,66 @@ public class IconsBuilder
     public void Tick()
     {
         RunCounter++;
-        if (RunCounter % Settings.RunEveryXTicks.Value != 0) return;
+        if (RunCounter % Math.Max(1, Settings.RunEveryXTicks.Value) != 0) return;
 
         AddIcons();
     }
 
     private void AddIcons()
     {
-        IEnumerable<Entity> source = _plugin.GameController.Entities;
+        var now = Environment.TickCount64;
+        AddIcons(_plugin.GameController.Entities, now);
         if (Settings.ShowSleepingEntities &&
             _plugin.GameController.SleepingEntityListWrapper?.Entities is { Count: > 0 } sleepingEntities)
         {
-            source = source.Concat(sleepingEntities);
+            AddIcons(sleepingEntities, now);
         }
+    }
 
+    private void AddIcons(IEnumerable<Entity> source, long now)
+    {
+        if (source == null) return;
         foreach (var entity in source)
         {
+            IconBuildAttempt attempt = null;
             try
             {
                 if (entity == null) continue;
                 if (entity.GetHudComponent<BaseIcon>() is { Version: var version, } && version >= IconVersion) continue;
-                if (SkipIcon(entity)) continue;
+                attempt = _buildAttempts.GetValue(entity, static _ => new IconBuildAttempt());
+                if (!attempt.IsDue(IconVersion, now)) continue;
+                if (!entity.IsValid) { attempt.Retry(now); continue; }
+                if (entity.Type == EntityType.Error) { attempt.Retry(now); continue; }
+                if (SkipIcon(entity)) { attempt.Skip(); continue; }
 
                 var icon = GenerateIcon(entity);
-                if (icon == null) continue;
+                if (icon == null) { attempt.Retry(now); continue; }
                 icon.Version = IconVersion;
                 entity.SetHudComponent(icon);
             }
             catch (Exception ex)
             {
-                _plugin.LogError($"Failed to build an icon for {entity}: {ex}");
+                attempt?.Retry(now);
+                if (now >= _nextErrorLog)
+                {
+                    _nextErrorLog = now + 5000;
+                    _plugin.LogError($"Failed to build an icon for {entity}: {ex}");
+                }
             }
         }
     }
 
     private bool SkipIcon(Entity entity)
     {
-        if (entity is not { IsValid: true }) return true;
-        if (SkippedEntityTypes.Any(x => x == entity.Type)) return true;
-        if (IgnoredEntities.Any(x => entity.Path?.Contains(x) == true)) return true;
-
-        return false;
+        if (IsSkippedType(entity.Type)) return true;
+        var path = entity.Path;
+        if (path == null) return false;
+        if (_ignoredPathCache.TryGetValue(path, out var skipped)) return skipped;
+        skipped = false;
+        foreach (var fragment in IgnoredEntities)
+            if (path.Contains(fragment, StringComparison.Ordinal)) { skipped = true; break; }
+        if (_ignoredPathCache.Count < 8192) _ignoredPathCache[path] = skipped;
+        return skipped;
     }
 
     private static readonly ConditionalWeakTable<string, Regex> _regexes = [];
@@ -142,10 +165,19 @@ public class IconsBuilder
     private BaseIcon GenerateIcon(Entity entity)
     {
         var metadata = entity.Metadata;
-        if (Settings.CustomIcons.Content
-                .FirstOrDefault(x => GetRegex(x.MetadataRegex.Value).IsMatch(metadata)) is { } customIconConfig)
+        var path = entity.Path;
+        if (metadata == null || path == null) return null;
+        foreach (var customIconConfig in Settings.CustomIcons.Content)
+            if (GetRegex(customIconConfig.MetadataRegex.Value).IsMatch(metadata))
+                return new CustomIcon(entity, Settings, customIconConfig);
+
+        // Legion chest appearance must not be bypassed by game replacements or
+        // Process Separately. Retain custom metadata rule precedence above.
+        if (LegionChestPolicy.IsChest(entity))
         {
-            return new CustomIcon(entity, Settings, customIconConfig);
+            if (LegionChestPolicy.IsMonsterChest(path))
+                return entity.IsAlive ? new LegionIcon(entity, Settings, AlertEntitiesWithIconSize) : null;
+            return !entity.IsOpened ? new ChestIcon(entity, Settings) : null;
         }
 
         if (entity.Type == EntityType.WorldItem)
@@ -165,8 +197,8 @@ public class IconsBuilder
 
         if (Settings.UseReplacementsForGameIconsWhenOutOfRange &&
             entity.TryGetComponent<MinimapIcon>(out var minimapIconComponent) &&
-            (!minimapIconComponent.IsHide || _plugin.Settings.IgnoreHiddenStatusMinimapIcons.Content.Any(x => GetRegex(x.Value).IsMatch(entity.Path))) && 
-            !Settings.MonstersWithIcons.Content.Any(x => GetRegex(x.Value).IsMatch(entity.Path)))
+            (!minimapIconComponent.IsHide || _plugin.Settings.MatchesIgnoreHidden(entity.Path)) &&
+            !Settings.MatchesMonsterIcon(entity.Path))
         {
             var name = minimapIconComponent.Name;
             if (!string.IsNullOrEmpty(name))
@@ -219,8 +251,8 @@ public class IconsBuilder
         if (entity.HasComponent<Transitionable>() && entity.HasComponent<MinimapIcon>())
         {
             //Mission marker
-            if (entity.Path.Equals("Metadata/MiscellaneousObjects/MissionMarker", StringComparison.Ordinal) ||
-                entity.GetComponent<MinimapIcon>().Name.Equals("MissionTarget", StringComparison.Ordinal))
+            if (path == "Metadata/MiscellaneousObjects/MissionMarker" ||
+                entity.GetComponent<MinimapIcon>()?.Name == "MissionTarget")
                 return new MissionMarkerIcon(entity, Settings);
 
             return new MiscIcon(entity, Settings);

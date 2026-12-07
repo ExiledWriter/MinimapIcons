@@ -7,6 +7,24 @@ namespace MinimapIcons;
 
 public class MapIconsSettings : ISettings
 {
+    public ToggleNode ShowPerformanceStats { get; set; } = new(false);
+    private readonly RegexListMatcher _alwaysShown = new();
+    private readonly RegexListMatcher _ignoreHidden = new();
+    internal void RefreshMatchers()
+    {
+        _alwaysShown.Update(AlwaysShownIngameIcons.Content, static node => node.Value);
+        _ignoreHidden.Update(IgnoreHiddenStatusMinimapIcons.Content, static node => node.Value);
+        IconsBuilderSettings.RefreshMatchers();
+    }
+    internal void ClearMatches()
+    {
+        _alwaysShown.ClearMatches();
+        _ignoreHidden.ClearMatches();
+        IconsBuilderSettings.ClearMatches();
+    }
+    internal bool MatchesAlwaysShown(string path) => _alwaysShown.Matches(path);
+    internal bool MatchesIgnoreHidden(string path) => _ignoreHidden.Matches(path);
+    internal string PatternError => _alwaysShown.Error ?? _ignoreHidden.Error ?? IconsBuilderSettings.PatternError;
     public ToggleNode DrawMonsters { get; set; } = new ToggleNode(true);
     public RangeNode<float> ZForText { get; set; } = new RangeNode<float>(-10, -50, 50);
     public ToggleNode DrawOnlyOnLargeMap { get; set; } = new ToggleNode(true);

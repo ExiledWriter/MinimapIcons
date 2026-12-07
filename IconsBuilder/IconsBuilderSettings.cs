@@ -13,6 +13,11 @@ namespace MinimapIcons.IconsBuilder;
 [Submenu]
 public class IconsBuilderSettings
 {
+    private readonly RegexListMatcher _monsterIconMatcher = new();
+    internal void RefreshMatchers() => _monsterIconMatcher.Update(MonstersWithIcons.Content, static node => node.Value);
+    internal void ClearMatches() => _monsterIconMatcher.ClearMatches();
+    internal bool MatchesMonsterIcon(string path) => _monsterIconMatcher.Matches(path);
+    internal string PatternError => _monsterIconMatcher.Error;
     public RangeNode<int> RunEveryXTicks { get; set; } = new RangeNode<int>(10, 1, 20);
 
     [Menu("Debug information about entities")]
@@ -20,6 +25,7 @@ public class IconsBuilderSettings
 
     public ToggleNode HidePlayers { get; set; } = new ToggleNode(false);
     public ToggleNode HideMinions { get; set; } = new ToggleNode(false);
+    [Menu("Delirium hazard warning text", "Show the 'Avoid' warning on Delirium BloodBag hazards. Hazard names have their own toggle under Monster Rarity Names.")]
     public ToggleNode DeliriumText { get; set; } = new ToggleNode(false);
     public ToggleNode HideBurriedMonsters { get; set; } = new ToggleNode(false);
     public ToggleNode HideBuriedBreachMonsters { get; set; } = new ToggleNode(false);
@@ -37,17 +43,29 @@ public class IconsBuilderSettings
     [Menu("NPC icon size")]
     public RangeNode<int> SizeNpcIcon { get; set; } = new RangeNode<int>(10, 1, 50);
 
-    [Menu("Monster icon size")]
+    [Menu("Normal monster icon size")]
     public RangeNode<int> SizeEntityWhiteIcon { get; set; } = new RangeNode<int>(10, 1, 50);
+
+    [Menu("Normal monster icon", "Choose the standard normal monster marker. Custom rules, game icons, and mod alerts retain priority. Use white icons for unrestricted tint colors.")]
+    public NormalMonsterIconSettings NormalMonsterIcon { get; set; } = new();
 
     [Menu("Magic monster icon size")]
     public RangeNode<int> SizeEntityMagicIcon { get; set; } = new RangeNode<int>(10, 1, 50);
 
+    [Menu("Magic monster icon", "Choose the standard magic monster marker. Custom rules, game icons, and mod alerts retain priority. Use white icons for unrestricted tint colors.")]
+    public MagicMonsterIconSettings MagicMonsterIcon { get; set; } = new();
+
     [Menu("Rare monster icon size")]
     public RangeNode<int> SizeEntityRareIcon { get; set; } = new RangeNode<int>(10, 1, 50);
 
+    [Menu("Rare monster icon", "Choose the standard rare monster marker. Custom rules, game icons, and mod alerts retain priority. Use white icons for unrestricted tint colors.")]
+    public RareMonsterIconSettings RareMonsterIcon { get; set; } = new();
+
     [Menu("Unique monster icon size")]
     public RangeNode<int> SizeEntityUniqueIcon { get; set; } = new RangeNode<int>(10, 1, 50);
+
+    [Menu("Unique monster icon", "Choose the standard unique monster marker, including Legion uniques. Custom rules, game icons, mod alerts, and special spirit markers retain priority. Use white icons for unrestricted tint colors.")]
+    public UniqueMonsterIconSettings UniqueMonsterIcon { get; set; } = new();
 
     [Menu("Delirium monster icon size")]
     public RangeNode<int> DeliriumMonsterIconSize { get; set; } = new RangeNode<int>(10, 1, 50);
@@ -107,13 +125,91 @@ public class IconsBuilderSettings
     public ContentNode<CustomIconSettings> CustomIcons { get; set; } = new ContentNode<CustomIconSettings> { ItemFactory = () => new CustomIconSettings(), };
 }
 
+[Submenu]
+public class NormalMonsterIconSettings() : MonsterIconSettings("Normal monster icon", SharpDX.Color.Red);
+
+[Submenu]
+public class MagicMonsterIconSettings() : MonsterIconSettings("Magic monster icon", SharpDX.Color.Blue);
+
+[Submenu]
+public class RareMonsterIconSettings() : MonsterIconSettings("Rare monster icon", SharpDX.Color.Yellow);
+
+[Submenu]
+public class UniqueMonsterIconSettings : MonsterIconSettings
+{
+    public UniqueMonsterIconSettings() : base("Unique monster icon", SharpDX.Color.DarkOrange)
+    {
+        Icon = MapIconsIndex.LootFilterLargeWhiteHexagon;
+    }
+}
+
+[Submenu]
+public class LegionChestIconSettings : MonsterIconSettings
+{
+    public LegionChestIconSettings() : base("Legion chest icon", SharpDX.Color.LimeGreen)
+    {
+        Icon = MapIconsIndex.LootFilterLargeWhiteSquare;
+    }
+
+    public RangeNode<int> Size { get; set; } = new(10, 1, 50);
+}
+
+[Submenu]
+public abstract class MonsterIconSettings
+{
+    // A white sprite allows the color picker to set any color instead of multiplying
+    // the tint by the pixels of a pre-colored sprite.
+    [JsonConverter(typeof(StringEnumConverter))]
+    public MapIconsIndex Icon = MapIconsIndex.LootFilterLargeWhiteCircle;
+
+    public ColorNode Color { get; set; }
+
+    protected MonsterIconSettings(string label, SharpDX.Color color)
+    {
+        Color = new(color);
+        IconNode = new PickerNode(this, label);
+    }
+
+    [Menu("Icon")]
+    [JsonIgnore]
+    public PickerNode IconNode { get; set; }
+
+    [Submenu(RenderMethod = nameof(Render))]
+    public class PickerNode(MonsterIconSettings settings, string label)
+    {
+        private string _filter = "";
+        private bool _shown;
+
+        public void Render()
+        {
+            if (ImGuiHelpers.IconButton("##" + label, Vector2.One * 20, settings.Icon, settings.Color.Value.ToImguiVec4()))
+                _shown = true;
+
+            if (_shown && ImGuiHelpers.IconPickerWindow(label, ref settings.Icon, settings.Color.Value.ToImguiVec4(), ref _filter))
+                _shown = false;
+        }
+    }
+}
+
 [Submenu(CollapsedByDefault = false)]
 public class LegionSettings
 {
+    [Menu("Show chest icons", "Draw plugin icons and labels for Legion monster chests and reward chests. Updates existing and cached icons immediately.")]
+    public ToggleNode ShowChestIcons { get; set; } = new(true);
+
+    [Menu("Chest icon", "Choose the Legion chest icon, color/opacity, and size. Custom metadata icons retain their appearance; Show Chest Icons also controls their visibility.")]
+    public LegionChestIconSettings ChestIcon { get; set; } = new();
+
     [Menu(null, "Disabling this means legion monsters are treated as any other monster")]
     public ToggleNode ProcessSeparately { get; set; } = new ToggleNode(true);
+    [Menu("Hide inactive legion icons", "Hide Legion monster icons and labels before activation, while the monsters cannot be damaged. Reward chests are unaffected.")]
+    public ToggleNode HideInactiveLegionIcons { get; set; } = new ToggleNode(false);
+    [Menu("Hide broken-out monsters", "Hide Legion monster icons and labels while their temporary HP is zero during the timer. Icons return when the monsters enter combat. Reward chests are unaffected.")]
+    public ToggleNode HideBrokenOutMonsters { get; set; } = new ToggleNode(false);
     public ToggleNode ShowUniqueMonsterNames { get; set; } = new ToggleNode(true);
+    [Menu(null, "Show Legion chest labels. Reward labels also require Show Monster Rewards.")]
     public ToggleNode ShowChestNames { get; set; } = new ToggleNode(true);
+    [Menu(null, "Show reward text on Legion monsters and reward chests. Updates existing icons immediately.")]
     public ToggleNode ShowMonsterRewards { get; set; } = new ToggleNode(true);
 }
 
@@ -125,6 +221,8 @@ public class MonsterNameSettings
     public ToggleNode ShowMagicNames { get; set; } = new ToggleNode(false);
     public ToggleNode ShowRareNames { get; set; } = new ToggleNode(false);
     public ToggleNode ShowUniqueNames { get; set; } = new ToggleNode(true);
+    [Menu("Show Hazard Names", "Show names for known volatile-core and Delirium hazard families, independently of monster rarity names. Does not hide icons or change the Delirium 'Avoid' warning.")]
+    public ToggleNode ShowHazardNames { get; set; } = new ToggleNode(true);
 }
 
 [Submenu]

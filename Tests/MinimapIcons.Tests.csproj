@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <UseWindowsForms>true</UseWindowsForms>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <exapiPackage>$(MSBuildProjectDirectory)\..\..\..\..</exapiPackage>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\MinimapIcons.csproj" />
+    <Reference Include="ExileCore" HintPath="$(exapiPackage)\ExileCore.dll" />
+    <Reference Include="GameOffsets" HintPath="$(exapiPackage)\GameOffsets.dll" />
+    <Reference Include="Hexa.NET.ImGui" HintPath="$(exapiPackage)\Hexa.NET.ImGui.dll" />
+    <Reference Include="SharpDX" HintPath="$(exapiPackage)\SharpDX.dll" />
+  </ItemGroup>
+</Project>

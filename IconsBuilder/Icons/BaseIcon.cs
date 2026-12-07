@@ -14,6 +14,8 @@ namespace MinimapIcons.IconsBuilder.Icons;
 
 public class HudTexture
 {
+    internal virtual void Refresh() { }
+
     public HudTexture()
     {
     }
@@ -31,6 +33,7 @@ public class HudTexture
 
 public abstract class BaseIcon
 {
+    internal TerrainHeightCache TerrainHeight;
     public int Version;
 
     protected static readonly Dictionary<string, Vector2i> strongboxesUV = new Dictionary<string, Vector2i>
@@ -119,7 +122,7 @@ public abstract class BaseIcon
     public System.Drawing.Color? BorderColor { get; protected set; } = null;
     public IconPriority Priority { get; protected set; }
     public MonsterRarity Rarity { get; protected set; }
-    public string Text { get; protected set; }
+    public virtual string Text { get; protected set; }
     public System.Drawing.Color? TextColor { get; protected set; }
     public string RenderName => Entity.RenderName;
 }

@@ -33,6 +33,17 @@ public enum ChestType
 
 public class ChestIcon : BaseIcon
 {
+    private LegionSettings _legionSettings;
+    private bool _isLegionRewardText;
+
+    public override string Text
+    {
+        get => CType == ChestType.Legion && _legionSettings != null &&
+               (!_legionSettings.ShowChestNames || (_isLegionRewardText && !_legionSettings.ShowMonsterRewards))
+            ? null : base.Text;
+        protected set => base.Text = value;
+    }
+
     private static readonly Dictionary<MapIconsIndex, string> RewardIcons = Enum.GetValues<MapIconsIndex>()
         .Select(x => (value: x, str: x.ToString()))
         .Where(x => x.str.StartsWith("Reward", StringComparison.Ordinal))
@@ -82,6 +93,9 @@ public ChestIcon(Entity entity, IconsBuilderSettings settings) : base(entity)
 
     public void Update(Entity entity, IconsBuilderSettings settings)
     {
+        _legionSettings = settings.LegionSettings;
+        _isLegionRewardText = false;
+        Text = null;
         if (Entity.Path.StartsWith("Metadata/Chests/Breach/BreachBoxChest", StringComparison.Ordinal))
             CType = ChestType.Breach;
         else if (Entity.Path.Contains("Metadata/Chests/AbyssChest") ||
@@ -115,9 +129,9 @@ public ChestIcon(Entity entity, IconsBuilderSettings settings) : base(entity)
         else
             CType = ChestType.SmallChest;
 
-        Show = () => !Entity.IsOpened;
+        Show = () => !Entity.IsOpened && (CType != ChestType.Legion || settings.LegionSettings.ShowChestIcons);
 
-        if (_HasIngameIcon && CType != ChestType.Heist)
+        if (_HasIngameIcon && CType != ChestType.Heist && CType != ChestType.Legion)
         {
             MainTexture.Size = settings.SizeChestIcon;
             Text = Entity.GetComponent<Render>()?.Name;
@@ -420,16 +434,14 @@ public ChestIcon(Entity entity, IconsBuilderSettings settings) : base(entity)
                 MainTexture.Color = Color.Aquamarine;
                 break;
             case ChestType.Legion:
-                MainTexture.FileName = "Icons.png";
+                MainTexture = new LegionChestTexture(settings.LegionSettings);
                 Priority = IconPriority.Critical;
-                MainTexture.Size = settings.SizeChestIcon;
 
-                MainTexture.UV = Entity.GetComponent<Stats>().StatDictionary.TryGetValue(GameStat.MonsterMinimapIcon, out var minimapIconIndex) 
-                    ? SpriteHelper.GetUV((MapIconsIndex)minimapIconIndex) 
-                    : SpriteHelper.GetUV(MyMapIconsIndex.Divination);
-
-                Text = ((MapIconsIndex)minimapIconIndex).ToString().Replace("Legion", "");
-                MainTexture.Color = Color.White;
+                if (Entity.Stats?.TryGetValue(GameStat.MonsterMinimapIcon, out var minimapIconIndex) == true)
+                {
+                    _isLegionRewardText = true;
+                    Text = ((MapIconsIndex)minimapIconIndex).ToString().Replace("Legion", "");
+                }
 
                 break;
             case ChestType.Expedition:

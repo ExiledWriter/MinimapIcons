@@ -6,12 +6,21 @@ using ExileCore.PoEMemory.Components;
 using ExileCore.PoEMemory.MemoryObjects;
 using ExileCore.Shared.Enums;
 using ExileCore.Shared.Helpers;
+using ExileCore.Shared.Nodes;
 using GameOffsets.Native;
 
 namespace MinimapIcons.IconsBuilder.Icons;
 
 public class MonsterIcon : BaseIcon
 {
+    private ToggleNode _nameToggle;
+
+    public override string Text
+    {
+        get => _nameToggle?.Value == false ? null : base.Text;
+        protected set => base.Text = value;
+    }
+
     public MonsterIcon(Entity entity, IconsBuilderSettings settings, Dictionary<string, Vector2i> modIcons)
         : base(entity)
     {
@@ -20,6 +29,8 @@ public class MonsterIcon : BaseIcon
 
     public void Update(Entity entity, IconsBuilderSettings settings, Dictionary<string, Vector2i> modIcons)
     {
+        Text = null;
+        _nameToggle = null;
         Show = () => entity.IsAlive;
         if (entity.IsHidden && settings.HideBurriedMonsters ||
             entity.IsHidden && settings.HideBuriedBreachMonsters && entity.Path.StartsWith("Metadata/Monsters/Breach/", StringComparison.Ordinal))
@@ -38,7 +49,7 @@ public class MonsterIcon : BaseIcon
             _ => throw new ArgumentException($"{nameof(MonsterIcon)} wrong rarity for {entity.Path}. Dump: {entity.GetComponent<ObjectMagicProperties>()?.DumpObject()}")
         };
 
-        var isMonsterWithIcon = settings.MonstersWithIcons.Content.Any(x => IconsBuilder.GetRegex(x.Value).IsMatch(entity.Path));
+        var isMonsterWithIcon = settings.MatchesMonsterIcon(entity.Path);
         if (isMonsterWithIcon && IngameIconIndex == MapIconsIndex.BlightMonster)
         {
             MainTexture.Size *= 2;
@@ -90,34 +101,29 @@ public class MonsterIcon : BaseIcon
             else
             { 
                 var oldShow = Show;
+                _nameToggle = MonsterLabelPolicy.NameToggle(settings, Rarity, entity.Path);
+                Text = RenderName?.Split(',').FirstOrDefault();
                 switch (Rarity)
                 {
                     case MonsterRarity.White:
                         if (!isMonsterWithIcon)
-                            MainTexture.UV = SpriteHelper.GetUV(MapIconsIndex.LootFilterLargeRedCircle);
-                        if (settings.MonsterRarityNames.ShowNormalNames)
-                            Text = RenderName.Split(',').FirstOrDefault();
+                            MainTexture = new MonsterRarityTexture(settings, Rarity);
                         Show = () => oldShow() && settings.ShowNormalMonsters;
                         break;
                     case MonsterRarity.Magic:
                         if (!isMonsterWithIcon)
-                            MainTexture.UV = SpriteHelper.GetUV(MapIconsIndex.LootFilterLargeBlueCircle);
-                        if (settings.MonsterRarityNames.ShowMagicNames)
-                            Text = RenderName.Split(',').FirstOrDefault();
+                            MainTexture = new MonsterRarityTexture(settings, Rarity);
                         Show = () => oldShow() && settings.ShowMagicMonsters;
                         break;
                     case MonsterRarity.Rare:
                         if (!isMonsterWithIcon)
-                            MainTexture.UV = SpriteHelper.GetUV(MapIconsIndex.LootFilterLargeYellowCircle);
-                        if (settings.MonsterRarityNames.ShowRareNames)
-                            Text = RenderName.Split(',').FirstOrDefault();
+                            MainTexture = new MonsterRarityTexture(settings, Rarity);
                         break;
                     case MonsterRarity.Unique:
                         if (!isMonsterWithIcon)
-                            MainTexture.UV = SpriteHelper.GetUV(MapIconsIndex.LootFilterLargeWhiteHexagon);
-                        MainTexture.Color = Color.DarkOrange;
-                        if (settings.MonsterRarityNames.ShowUniqueNames)
-                            Text = RenderName.Split(',').FirstOrDefault();
+                            MainTexture = new MonsterRarityTexture(settings, Rarity);
+                        else
+                            MainTexture.Color = Color.DarkOrange;
                         break;
                     default:
                         throw new ArgumentOutOfRangeException(

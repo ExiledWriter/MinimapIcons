@@ -41,18 +41,10 @@ public class IngameIconReplacerIcon : BaseIcon
         _shrineIsAvailable = true;
         _isOpened = false;
 
-        T Update<T>(ref T store, Func<T> update)
-        {
-            return entity.IsValid ? store = update() : store;
-        }
-
-        _isIgnoreHidden = mapIconsSettings.IgnoreHiddenStatusMinimapIcons.Content.Any(x => IconsBuilder.GetRegex(x.Value).IsMatch(entity.Path));
-        Show = () => !Update(ref _isHidden, () => !_isIgnoreHidden &&
-                                                  (entity.GetComponent<MinimapIcon>()?.IsHide ?? _isHidden)) &&
-                     Update(ref _transitionableFlag1, () => _isIgnoreHidden ? 1 : entity.GetComponent<Transitionable>()?.Flag1 ?? 1) == 1 &&
-                     Update(ref _shrineIsAvailable, () => entity.GetComponent<Shrine>()?.IsAvailable ?? _shrineIsAvailable) &&
-                     !Update(ref _isOpened, () => entity.GetComponent<Chest>()?.IsOpened ?? _isOpened) &&
-                     (!entity.IsValid || mapIconsSettings.AlwaysShownIngameIcons.Content.Any(x => IconsBuilder.GetRegex(x.Value).IsMatch(entity.Path)));
+        _isIgnoreHidden = mapIconsSettings.MatchesIgnoreHidden(entity.Path);
+        // Keep the original short-circuit/cached-state behavior, without creating
+        // four update delegates and a regex predicate on every visibility check.
+        Show = () => ShowReplacement(mapIconsSettings);
         var name = entity.GetComponent<MinimapIcon>()?.Name ?? "";
         var iconIndexByName = ExileCore.Shared.Helpers.Extensions.IconIndexByName(name);
 
@@ -62,5 +54,17 @@ public class IngameIconReplacerIcon : BaseIcon
             UV = SpriteHelper.GetUV(iconIndexByName),
             Size = RemoteMemoryObject.pTheGame.IngameState.IngameUi.Map.LargeMapZoom * RemoteMemoryObject.pTheGame.IngameState.Camera.Height * iconSizeMultiplier / 64,
         };
+    }
+
+    private bool ShowReplacement(MapIconsSettings settings)
+    {
+        if (Entity.IsValid) _isHidden = !_isIgnoreHidden && (Entity.GetComponent<MinimapIcon>()?.IsHide ?? _isHidden);
+        if (_isHidden) return false;
+        if (Entity.IsValid) _transitionableFlag1 = _isIgnoreHidden ? 1 : Entity.GetComponent<Transitionable>()?.Flag1 ?? 1;
+        if (_transitionableFlag1 != 1) return false;
+        if (Entity.IsValid) _shrineIsAvailable = Entity.GetComponent<Shrine>()?.IsAvailable ?? _shrineIsAvailable;
+        if (!_shrineIsAvailable) return false;
+        if (Entity.IsValid) _isOpened = Entity.GetComponent<Chest>()?.IsOpened ?? _isOpened;
+        return !_isOpened && (!Entity.IsValid || settings.MatchesAlwaysShown(Entity.Path));
     }
 }

@@ -4,16 +4,23 @@ using System.Drawing;
 using System.Linq;
 using ExileCore.PoEMemory.Components;
 using ExileCore.PoEMemory.MemoryObjects;
-using ExileCore.Shared;
-using ExileCore.Shared.Cache;
 using ExileCore.Shared.Enums;
 using ExileCore.Shared.Helpers;
+using ExileCore.Shared.Nodes;
 using GameOffsets.Native;
 
 namespace MinimapIcons.IconsBuilder.Icons;
 
 public class LegionIcon : BaseIcon
 {
+    private ToggleNode _textToggle;
+
+    public override string Text
+    {
+        get => _textToggle?.Value == false ? null : base.Text;
+        protected set => base.Text = value;
+    }
+
     public LegionIcon(Entity entity, IconsBuilderSettings settings, Dictionary<string, Vector2i> modIcons) :
         base(entity)
     {
@@ -27,6 +34,11 @@ public class LegionIcon : BaseIcon
 
     public void Update(Entity entity, IconsBuilderSettings settings, Dictionary<string, Vector2i> modIcons)
     {
+        Text = null;
+        _textToggle = null;
+        // Any positive temporary HP is eligible during the timer; real HP is
+        // restored for combat. Phase filtering is shared by all icon types.
+        Show = () => Entity.IsValid ? Entity.GetComponent<Life>()?.CurHP > 0 : Entity.IsAlive;
         MainTexture = new HudTexture("Icons.png");
 
         MainTexture.Size = Rarity switch
@@ -38,26 +50,30 @@ public class LegionIcon : BaseIcon
             _ => throw new ArgumentException("Legion icon rarity corrupted.")
         };
 
-        var isChest = entity.Path.StartsWith("Metadata/Monsters/LegionLeague/MonsterChest", StringComparison.Ordinal);
+        var isChest = LegionChestPolicy.IsMonsterChest(entity.Path);
         if (isChest || Rarity == MonsterRarity.Unique)
         {
-            MainTexture.UV = SpriteHelper.GetUV(MapIconsIndex.LootFilterLargeGreenSquare);
-            MainTexture.Color = Color.LimeGreen;
+            if (isChest)
+                MainTexture = new LegionChestTexture(settings.LegionSettings);
+            else
+                MainTexture = new MonsterRarityTexture(settings, Rarity);
             Hidden = () => false;
-            if (isChest && settings.LegionSettings.ShowChestNames ||
-                !isChest && settings.LegionSettings.ShowUniqueMonsterNames)
-                Text = entity.RenderName;
+            _textToggle = isChest ? settings.LegionSettings.ShowChestNames : settings.LegionSettings.ShowUniqueMonsterNames;
+            Text = entity.RenderName;
 
             Show = () =>
             {
+                if (isChest && !settings.LegionSettings.ShowChestIcons) return false;
                 if (Entity.IsValid)
-                    return Entity.GetComponent<Life>().HPPercentage > 0.02;
+                    return Entity.GetComponent<Life>()?.CurHP > 0;
 
                 return Entity.IsAlive;
             };
         }
         else
         {
+            MainTexture = new MonsterRarityTexture(settings, Rarity);
+
             if (entity.TryGetComponent<ObjectMagicProperties>(out var objectMagicProperties) && objectMagicProperties.Mods is { } mods)
             {
                 if (mods.Contains("MonsterConvertsOnDeath_")) Show = () => entity.IsValid && entity.IsAlive && entity.IsHostile;
@@ -72,24 +88,12 @@ public class LegionIcon : BaseIcon
                     };
                     Priority = IconPriority.VeryHigh;
                 }
-                else
-                {
-                    (MainTexture.UV, MainTexture.Color) = Rarity switch
-                    {
-                        MonsterRarity.White => (SpriteHelper.GetUV(MapIconsIndex.LootFilterLargeRedCircle), Color.White),
-                        MonsterRarity.Magic => (SpriteHelper.GetUV(MapIconsIndex.LootFilterLargeBlueCircle), Color.White),
-                        MonsterRarity.Rare => (SpriteHelper.GetUV(MapIconsIndex.LootFilterLargeYellowCircle), Color.White),
-                        MonsterRarity.Unique => (SpriteHelper.GetUV(MapIconsIndex.LootFilterLargeWhiteHexagon), Color.DarkOrange),
-                        _ => throw new ArgumentOutOfRangeException(nameof(Rarity), Rarity, null)
-                    };
-                }
             }
 
             var statDictionary = Entity.Stats;
 
             if (statDictionary == null)
             {
-                Show = () => Entity.GetComponent<Life>().HPPercentage > 0.02;
                 return;
             }
 
@@ -98,29 +102,16 @@ public class LegionIcon : BaseIcon
             if (statDictionary.Count == 0)
             {
                 statDictionary = entity.GetComponentFromMemory<Stats>()?.StatDictionary ?? statDictionary;
-                if (statDictionary.Count == 0) Text = "Error";
             }
 
             if (statDictionary.TryGetValue(GameStat.MonsterMinimapIcon, out var indexMinimapIcon))
             {
                 var name = (MapIconsIndex) indexMinimapIcon;
-                if (settings.LegionSettings.ShowMonsterRewards)
-                    Text = name.ToString().Replace("Legion", "");
+                _textToggle = settings.LegionSettings.ShowMonsterRewards;
+                Text = name.ToString().Replace("Legion", "");
                 Priority = IconPriority.Critical;
 
-                var frozenCheck = new TimeCache<bool>(() =>
-                {
-                    var stats = Entity.Stats;
-                    if (stats.Count == 0) return false;
-                    stats.TryGetValue(GameStat.FrozenInTime, out var frozenInTime);
-                    stats.TryGetValue(GameStat.MonsterHideMinimapIcon, out var monsterHideMinimapIcon);
-                    return frozenInTime == 1 && monsterHideMinimapIcon == 1 || frozenInTime == 0 && monsterHideMinimapIcon == 0;
-                }, 75);
-
-                Show = () => Entity.IsAlive && frozenCheck.Value;
             }
-            else
-                Show = () => !Hidden() && Entity.GetComponent<Life>()?.HPPercentage > 0.02;
         }
     }
 }
