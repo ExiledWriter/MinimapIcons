@@ -2,12 +2,6 @@
 
 Custom minimap and overlay-map icons for ExileCore, including cached entities, game-icon replacements, monsters, chests, NPCs, players, shrines, and custom metadata rules.
 
-## Settings layout
-
-The menu follows Ninja Pricer Redux's tabbed layout: **Map**, **Monsters**, **Legion**, **World**, **Rules**, and **Advanced**. Search spans every tab, groups collapse independently, and controls use aligned rows with hover help. Each monster rarity has its icon, size, color, and name switch together. Legion chest appearance and visibility are grouped on the Legion tab.
-
-The header provides **Rebuild icons** and **Save**. Changes save automatically after editing; right-click switches to assign shortcuts. Regex lists and custom rules use full-width editors; custom rules can be added, removed, and reordered. UI/search state is not saved, and all existing setting keys and values remain compatible.
-
 ## Monster appearance
 
 On the **Monsters** tab, open the **Normal monsters**, **Magic monsters**, **Rare monsters**, or **Unique monsters** group to select a marker with the visual icon picker and change its size (1–50) and color/opacity. These controls apply immediately to existing standard markers, including cached icons and Legion/Delirium monsters of each rarity; no **Rebuild icons** is required.
@@ -52,26 +46,3 @@ Legion text settings are evaluated when labels are read, so toggling them update
 - Moving icons still read their current positions and terrain heights each rendered frame. Stationary icons reuse the last terrain height until their position, area, or terrain-data address changes. Map scrolling, player movement/height, map scale, and small-map clipping remain live.
 - The small-map rectangle and frame-level settings are read once per render, rather than for every icon.
 - Missing/malformed configuration lines and repeated build failures no longer produce an error for every entity on every pass. Alert-file entries are cleared before reloading so removed entries do not accumulate across zones.
-
-The configured icon-list refresh period and builder tick interval are retained. Successful icons still evaluate live visibility/opened/alive state each rendered frame; the unfinished-build retry interval can delay a newly eligible icon by up to 250 ms plus the builder tick interval.
-
-Enable **Advanced → Diagnostics → Show performance statistics** to see the last tick, icon-list refresh, and render durations, along with terrain reads/reuse and drawn-icon counts. Timings are recorded only while this option is enabled. They measure CPU-side work and exclude GPU execution time.
-
-## Installation
-
-Place this repository under the HUD's `Plugins/Source/MinimapIcons` directory and reload source plugins or restart the HUD. Existing settings and configuration-file formats remain compatible.
-
-The bundled `config/mod_alerts.txt` and `config/ignored_entities.txt` are used unless corresponding files exist in the plugin's HUD configuration directory. Existing icon settings and **Rebuild icons** controls remain available.
-
-## Build and checks
-
-With the .NET 10 SDK installed, run from this directory:
-
-```powershell
-dotnet build MinimapIcons.csproj -c Release
-dotnet run --project Tests/MinimapIcons.Tests.csproj -c Release
-```
-
-The project resolves HUD assemblies three directories above its source folder unless `exapiPackage` is provided. It also accepts the loader's `ExApiPluginOutputPath`.
-
-The checks cover pattern edits and cache invalidation, concurrent snapshots, stable priority ordering, retry/reset boundaries, skipped types, terrain-cache invalidation, unchanged map projection, configuration round trips, rare-monster appearance updates and defaults, Legion visibility with missing component data, and warm helper allocations. They do not attach to a game or draw native UI. Live in-game verification is needed for total frame-time gains, visibility, cached/sleeping entities, and terrain alignment.
